@@ -119,6 +119,7 @@ class Deck{
     this.loopBeats=0;
     this.nodes=null;
     this.peaks=[];
+    this.bands=[];
     this.hotCues=[null,null,null,null];
   }
 
@@ -400,32 +401,69 @@ class Deck{
   }
 
   makePeaks(){
-    const data=this.buffer.getChannelData(0),bins=220,step=Math.max(1,Math.floor(data.length/bins));
-    this.peaks=[];
+    // Peaks + rough 3-band energy per bin (low / mid / high) for a frequency-coloured waveform.
+    const data=this.buffer.getChannelData(0),sr=this.buffer.sampleRate,bins=440,step=Math.max(1,Math.floor(data.length/bins));
+    const aLow=1-Math.exp(-2*Math.PI*200/sr),aMid=1-Math.exp(-2*Math.PI*2500/sr);
+    this.peaks=[];this.bands=[];
+    let lp1=0,lp2=0;
     for(let i=0;i<bins;i++){
-      let m=0;
+      let m=0,eL=0,eM=0,eH=0;
       const a=i*step,b=Math.min(data.length,a+step);
-      for(let j=a;j<b;j+=Math.max(1,Math.floor(step/60)))m=Math.max(m,Math.abs(data[j]));
+      for(let j=a;j<b;j++){
+        const x=data[j];
+        lp1+=aLow*(x-lp1);lp2+=aMid*(x-lp2);
+        if((j&7)===0){
+          const ax=Math.abs(x);if(ax>m)m=ax;
+          eL+=lp1*lp1;eM+=(lp2-lp1)*(lp2-lp1);eH+=(x-lp2)*(x-lp2);
+        }
+      }
       this.peaks.push(m);
+      const t=eL+eM*2.2+eH*6+1e-12;
+      this.bands.push([eL/t,eM*2.2/t,eH*6/t]);
     }
   }
 
   draw(){
     const c=$("wave"+this.id),g=c.getContext("2d"),w=c.width,h=c.height;
+    const studio=document.body.dataset.theme==="studio";
+    const css=getComputedStyle(document.body);
     g.clearRect(0,0,w,h);
-    g.fillStyle="#070a0f";
+    g.fillStyle=studio?"#0e0e10":"#070a0f";
     g.fillRect(0,0,w,h);
 
     if(!this.peaks.length)return;
 
     const prog=this.buffer?this.current()/this.buffer.duration:0;
-    const accent=this.id==="A"?"#22e6ff":"#ff3bbd";
+    const accent=(css.getPropertyValue(this.id==="A"?"--a":"--b").trim())||(this.id==="A"?"#22e6ff":"#ff3bbd");
     const bw=w/this.peaks.length;
 
-    for(let i=0;i<this.peaks.length;i++){
-      const ph=this.peaks[i]*h*.82;
-      g.fillStyle=(i/this.peaks.length)<=prog?accent:"#34404c";
-      g.fillRect(i*bw,(h-ph)/2,Math.max(1,bw-1),ph);
+    if(studio){
+      // Frequency-coloured, mirrored waveform: low = red/orange, mid = green, high = blue.
+      const LOW=[255,69,58],MID=[48,209,88],HIGH=[100,210,255];
+      g.fillStyle="rgba(255,255,255,.05)";g.fillRect(0,h/2,w,1);
+      for(let i=0;i<this.peaks.length;i++){
+        const [l,m,hi]=this.bands[i]||[.33,.33,.34];
+        let r=LOW[0]*l+MID[0]*m+HIGH[0]*hi,gg=LOW[1]*l+MID[1]*m+HIGH[1]*hi,bb=LOW[2]*l+MID[2]*m+HIGH[2]*hi;
+        const k=255/Math.max(r,gg,bb,1);r*=k;gg*=k;bb*=k;   // keep colours vivid
+        const played=(i/this.peaks.length)<=prog;
+        const alpha=played?.38:1;
+        const ph=Math.max(1,this.peaks[i]*h*.9);
+        const x=i*bw,bwid=Math.max(1,bw-.6);
+        g.fillStyle="rgba("+(r|0)+","+(gg|0)+","+(bb|0)+","+alpha+")";
+        g.fillRect(x,(h-ph)/2,bwid,ph);
+        // brighter core for depth
+        g.fillStyle="rgba(255,255,255,"+(played?.08:.22)+")";
+        g.fillRect(x,(h-ph*.35)/2,bwid,ph*.35);
+      }
+      const px=prog*w;
+      g.fillStyle="#fff";g.fillRect(px-1,0,2,h);
+      g.fillStyle="rgba(255,255,255,.25)";g.fillRect(px-4,0,8,h);
+    }else{
+      for(let i=0;i<this.peaks.length;i++){
+        const ph=this.peaks[i]*h*.82;
+        g.fillStyle=(i/this.peaks.length)<=prog?accent:"#34404c";
+        g.fillRect(i*bw,(h-ph)/2,Math.max(1,bw-1),ph);
+      }
     }
 
     if(this.buffer){
@@ -438,7 +476,8 @@ class Deck{
         if(t===null)return;
         const x=(t/this.buffer.duration)*w;
         g.fillStyle=hotColors[i];
-        g.fillRect(x-1,0,2,18);
+        g.fillRect(x-1,0,2,h);
+        g.beginPath();g.moveTo(x-7,0);g.lineTo(x+7,0);g.lineTo(x,10);g.closePath();g.fill();
       });
     }
   }
@@ -1062,12 +1101,18 @@ $("settingsBtn").onclick=()=>$("settingsModal").hidden=false;
 $("closeSettings").onclick=()=>$("settingsModal").hidden=true;
 $("settingsModal").onclick=e=>{if(e.target===$("settingsModal"))$("settingsModal").hidden=true};
 
-document.querySelectorAll("[data-theme-pick]").forEach(b=>b.onclick=()=>{
-  document.body.dataset.theme=b.dataset.themePick;
-  document.querySelectorAll(".theme").forEach(x=>x.classList.toggle("active",x===b));
+function applyTheme(name){
+  const btn=document.querySelector('[data-theme-pick="'+name+'"]');
+  if(!btn)return;
+  document.body.dataset.theme=name;
+  document.querySelectorAll(".theme").forEach(x=>x.classList.toggle("active",x===btn));
+  document.querySelector('meta[name="theme-color"]').content=name==="studio"?"#1c1c1e":"#090b10";
+  try{localStorage.setItem("hp-dj-theme",name)}catch(e){}
   deckA.draw();
   deckB.draw();
-});
+}
+document.querySelectorAll("[data-theme-pick]").forEach(b=>b.onclick=()=>applyTheme(b.dataset.themePick));
+try{applyTheme(localStorage.getItem("hp-dj-theme")||"studio")}catch(e){applyTheme("studio")}
 
 window.addEventListener("keydown",e=>{
   if(e.repeat||/INPUT|SELECT|TEXTAREA/.test(e.target.tagName))return;
